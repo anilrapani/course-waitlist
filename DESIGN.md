@@ -116,7 +116,32 @@ The learners behind them each move up one position. By I3, no seat was free, so 
 
 ## 7. API
 
-TBD. The API is built in a later stage.
+`EnrollmentController` is a thin adapter: it parses the request, calls `EnrollmentService` and maps the
+result. Every JSON body has an `outcome` field plus that result's fields. The mapping is an exhaustive
+`switch` over the sealed result types, so adding a variant fails compilation until it is mapped.
+
+| Method & path | Request | Outcome | Status | Body fields besides `outcome` |
+|---|---|---|---|---|
+| `POST /offerings/{offeringId}/enrollments` | `{"learnerId": "..."}` | `ENROLLED` | 201 | — |
+| | | `WAITLISTED` | 202 | `position` (1-based, current) |
+| | | `ALREADY_ENROLLED` | 200 | — |
+| | | `ALREADY_WAITLISTED` | 200 | `position` |
+| | | `PREREQUISITE_NOT_MET` | 422 | `missing` (prerequisite order) |
+| | | `INVALID_REQUEST` | 400 | `reason` (blank id, missing or malformed body) |
+| | | `NOT_FOUND` | 404 | `what`: `offering` or `learner` |
+| `DELETE /offerings/{offeringId}/enrollments/{learnerId}` | — | `DROPPED` | 200 | `promoted` (id or `null`), `skipped` (waitlist order) |
+| | | `LEFT_WAITLIST` | 200 | — |
+| | | `NOT_ENROLLED` | 409 | — |
+| | | `INVALID_REQUEST` | 400 | `reason` |
+| | | `NOT_FOUND` | 404 | `what` |
+| `GET /offerings/{offeringId}` | — | `OFFERING` | 200 | `offeringId`, `capacity`, `enrolled` (seating order), `waitlist` (arrival order) |
+| | | `NOT_FOUND` | 404 | `what`: `offering` |
+
+**Why 202 for `WAITLISTED`:** the request is accepted but the seat isn't granted yet. It may be granted
+later, by promotion.
+
+**Seed data** (`SeedDataConfig`, in memory, reset on restart): offering `CS201`, capacity 2, prerequisite
+`CS101`. Learners `L1`–`L4` and `L6` have completed `CS101`; `L5` has not.
 
 ## 8. Tradeoffs
 

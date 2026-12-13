@@ -149,4 +149,42 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
   `src/test/java/com/coursewaitlist/service/EnrollmentServiceDropTest.java`.
 - **Verification:** `./mvnw test`: 49 tests, 0 failures (run by Claude). <Fill in: your own review of
   the code / anything you changed.>
+
+### AI-06 · Concurrency tests
+- **Prompt:** "Add EnrollmentConcurrencyTest using ExecutorService + CountDownLatch start gate,
+  @RepeatedTest(20):
+  1) 50 distinct eligible learners enroll concurrently into capacity 10 -> exactly 10 Enrolled,
+     40 Waitlisted, waitlist positions 1..40 unique, invariants hold.
+  2) same learner sends 20 concurrent enroll requests -> exactly one record (1 Enrolled, rest AlreadyEnrolled).
+  3) interleaved concurrent drops of enrolled learners and new enrolls -> invariants hold and number of
+     promotions equals number of successful drops while the waitlist had eligible learners.
+  Use timeouts so a deadlock fails the test instead of hanging. Do not change production locking unless a
+  test exposes a real race — if so, explain it before changing."
+- **Response summary:**
+  - Harness: one thread per task; a `CountDownLatch` start gate releases all tasks at once; every wait
+    has a 5-second timeout (start gate, `Future.get`, pool termination) and each repetition has a
+    15-second `@Timeout`, so a deadlock fails instead of hanging.
+  - Test 1: 50 learners into capacity 10 -> exactly 10 `Enrolled`; positions are exactly 1..40; each
+    reported position matches the learner's real place in the final queue; I1–I3 hold.
+  - Test 2: same learner × 20 -> 1 `Enrolled`, 19 `AlreadyEnrolled`; learner in state exactly once.
+  - Test 3: 10 seated, 20 waiting (5 made ineligible while waiting, so 15 eligible > 10 drops). Run all at
+    once: each seated learner dropped twice, 10 eligible newcomers enroll, 5 ineligible newcomers try.
+    Asserts: one `Dropped` + one `NotEnrolled` per seated learner; promotions == successful drops (10),
+    no duplicates; promoted = first 10 eligible waiters (FIFO); skipped = exactly W01, W05, W09; all
+    eligible newcomers `Waitlisted`, ineligible ones `PrerequisiteNotMet`; final queue keeps the remaining
+    waiters in order with newcomers at the back; I1–I3 hold.
+  - No production code changed: all 60 runs passed, so no race was exposed.
+  - Mutation check (by Claude, then reverted): with locking removed from `CourseOffering` (`withLock`
+    not locking, lock-held guard disabled), 41/60 runs failed (test 1: 8, test 2: 19, test 3: 14), via
+    wrong counts/order or the domain's own duplicate/capacity guards throwing. File restored
+    byte-identical to HEAD; full suite re-run green.
+  - Limits flagged by Claude: test 3 only covers eligible waiters outnumbering drops (when they run
+    out, outcomes depend on thread order; an accounting-identity test could cover it). The concurrency
+    tests check I1–I3 at the end, not the per-operation I4/I5 overload, because that assumes one
+    operation between snapshots.
+- **Decision:** <ACCEPTED / EDITED — fill in, incl. whether to add the eligible-waiters-run-out test>
+- **Files / decisions informed:** `src/test/java/com/coursewaitlist/service/EnrollmentConcurrencyTest.java`.
+  Production locking unchanged.
+- **Verification:** `./mvnw test -Dtest='*ConcurrencyTest'`: 60 runs, 0 failures; full `./mvnw test`:
+  109 tests, 0 failures (run by Claude). Mutation check as above. <Fill in: your own review.>
 ```

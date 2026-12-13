@@ -57,8 +57,8 @@ DELETE /offerings/{offeringId}/enrollments/{learnerId}                          
 GET    /offerings/{offeringId}                                                      -> OfferingSnapshot
 Status: Enrolled 201, Waitlisted 202 (request accepted, seat not yet granted), Already* 200,
         PrerequisiteNotMet 422, InvalidRequest 400, NotFound 404, Dropped/LeftWaitlist 200, NotEnrolled 409.
-JSON body always carries a "status" discriminator (e.g. "ENROLLED", "WAITLISTED") plus the record's
-fields; Optional promoted is serialised as the id or null. Mapping lives in the controller, not the domain.
+JSON body always carries an "outcome" discriminator (e.g. "ENROLLED", "WAITLISTED") plus the record's
+fields; GET success uses outcome "OFFERING"; missing/malformed body -> 400 INVALID_REQUEST; Optional promoted is serialised as the id or null. Mapping lives in the controller, not the domain.
 
 ## Invariants (assert in every test via InvariantAssertions)
 State invariants — hold for every observable snapshot (between operations, never mid-operation):

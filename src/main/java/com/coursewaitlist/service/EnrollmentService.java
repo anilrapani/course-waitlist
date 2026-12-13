@@ -12,6 +12,7 @@ import com.coursewaitlist.domain.EnrollResult;
 import com.coursewaitlist.domain.Learner;
 import com.coursewaitlist.domain.LearnerDirectory;
 import com.coursewaitlist.domain.OfferingRepository;
+import com.coursewaitlist.domain.OfferingSnapshot;
 import com.coursewaitlist.domain.WaitlistEntry;
 
 /**
@@ -131,6 +132,14 @@ public final class EnrollmentService {
 			skipped.add(candidate);
 		}
 		return new DropResult.Dropped(Optional.empty(), skipped);
+	}
+
+	/** Consistent copy of the offering's state (taken under its lock), or empty if the id is unknown. */
+	public Optional<OfferingSnapshot> snapshot(String offeringId) {
+		if (isBlank(offeringId)) {
+			return Optional.empty();
+		}
+		return offerings.findById(offeringId).map(CourseOffering::snapshot);
 	}
 
 	private static boolean isBlank(String value) {
