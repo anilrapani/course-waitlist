@@ -9,7 +9,10 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
 ## Summary
 | # | Activity | Decision | Verified by |
 |---|----------|----------|-------------|
-| AI-01 | Requirement analysis | EDITED — gaps folded into CLAUDE.md; 4 open choices decided by me | Read review against brief; re-read updated CLAUDE.md |
+| AI-01 & AI-02 | Requirement analysis | EDITED — gaps folded into CLAUDE.md; 4 open choices decided by me | Read review against brief; re-read updated CLAUDE.md |
+| AI-03 | Domain layer + `enroll` service | EDITED — accepted code; chose lock-guarded public mutators when my two prompts conflicted | `./mvnw test` 31/31 green; <my code review> |
+| AI-04 | Enroll path + test | EDITED — chose lock-guarded public mutators when AI-03 and AI-04 prompts conflicted | `./mvnw test` 31/31 green; <my code review> | 
+
 
 ## Entries
 
@@ -36,4 +39,70 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
   Concurrency, Conventions); drives the later domain, service, InvariantAssertions and test design.
 - **Verification:** Read the review against the original brief; re-read the updated CLAUDE.md to
   confirm each section-3 gap is resolved or marked out of scope. No code yet, so nothing executable.
+
+### AI-02 · Design draft
+- **Prompt:** "Create DESIGN.md with these sections, filled from CLAUDE.md, kept to ~2 pages:
+  1 Scope & service boundary, 2 Assumptions (table: decision / rationale / rejected alternative),
+  3 Domain model & result types, 4 Invariants I1–I6, 5 Enrollment & promotion rules (with the
+  ineligible-at-head policy), 6 Concurrency & persistence (incl. production equivalent), 7 API,
+  8 Tradeoffs. Leave section 7 as "TBD" — the API is built later."
+- **Response summary:** DESIGN.md (~110 lines) with all eight sections; §7 left as TBD. §2 is a
+  13-row assumptions table. Only skip-and-retain came from CLAUDE.md as a rejected alternative; the
+  other rejected alternatives were written by Claude. §6 adds two production details not in CLAUDE.md:
+  a sequence number per waitlist entry, and retry on optimistic-version conflict. §8 lists 8 tradeoffs
+  (Claude's wording, based on decisions already in CLAUDE.md).
+- **Decision:** <ACCEPTED / EDITED — fill in, incl. whether you kept the §6 additions>
+- **Files / decisions informed:** `DESIGN.md`. Later edit (during AI-03): the §4 paragraph naming the
+  invariant helpers was updated to `assertInvariants` / `assertUnchanged` / `assertTransition`.
+- **Verification:** <Fill in: e.g. checked each section against CLAUDE.md, length ~2 pages.>
+
+### AI-03 · Domain layer and `EnrollmentService.enroll`
+- **Prompt 1 (domain):** "Implement the domain layer per CLAUDE.md in package com.coursewaitlist.domain,
+  plain Java (no Spring):
+  - Learner record and a LearnerDirectory interface + InMemoryLearnerDirectory that allows updating a
+    learner's completed courses (eligibility can change while waiting).
+  - WaitlistEntry record (learnerId, sequence, joinedAt).
+  - CourseOffering aggregate: id, capacity (>0, validated), prerequisites, enrolled (LinkedHashSet),
+    waitlist (ArrayDeque), sequence counter. Expose read-only views; mutation only via package-private
+    methods used by the service.
+  - Sealed interfaces EnrollResult and DropResult with record variants exactly as listed in CLAUDE.md.
+  - OfferingSnapshot record (capacity, enrolled list, waitlist list in order).
+  - OfferingRepository interface + InMemoryOfferingRepository.
+  No service logic yet. Add small unit tests for CourseOffering construction validation."
+- **Prompt 2 (enroll):** "Implement EnrollmentService.enroll(offeringId, learnerId) in
+  com.coursewaitlist.service per CLAUDE.md. Check order: invalid input -> offering/learner not found ->
+  already enrolled -> already waitlisted -> prerequisite -> capacity (enroll or waitlist). No state change
+  on any rejected path. Use one ReentrantLock per offering held for the whole operation (CLAUDE.md
+  concurrency rule). Write EnrollmentServiceEnrollTest (JUnit 5, AssertJ) covering: seat available,
+  full -> waitlisted with position, duplicate while enrolled, duplicate while waitlisted (same position),
+  prerequisite failure (missing courses listed, not waitlisted), blank/null learner, unknown learner,
+  unknown offering. Add a test helper InvariantAssertions.assertInvariants(snapshot, capacity,
+  learnerDirectory?) checking I1, I2, I3, I6-relevant state, and call it at the end of every test."
+- **Response summary:**
+  - Domain: immutable `Learner`; `InMemoryLearnerDirectory` (ConcurrentHashMap, `updateCompletedCourses`
+    as test seam); `WaitlistEntry` (FIFO by offering-assigned sequence, `joinedAt` informational);
+    `CourseOffering` (validates id/capacity/prerequisites, rejects duplicate prerequisites; read-only
+    views; mutators guard I1/I2); nested sealed `EnrollResult`/`DropResult` records; `OfferingSnapshot`
+    (includes `offeringId` per CLAUDE.md); seeded `InMemoryOfferingRepository`.
+  - Prompts conflicted: prompt 1 made mutators package-private in `domain`, prompt 2 put the service in
+    `service`. Claude asked; I chose **lock-guarded public mutators**: fair `ReentrantLock(true)` lives
+    on `CourseOffering`, `withLock(...)` wraps whole operations, mutators throw `IllegalStateException`
+    unless the caller holds the lock; `snapshot()` locks itself. Added `missingPrerequisites(learner)`
+    to the domain (prerequisite order) for reuse at promotion.
+  - Service: blank/null ids and unknown offering resolved before locking; learner lookup, duplicate
+    checks, prerequisite check and seat/waitlist all inside the lock. Injected `Clock`.
+  - Tests: `InvariantAssertions.assertInvariants(snapshot, capacity[, learnerDirectory])` (fixed
+    capacity, I1–I3, only known learners in state) and `assertUnchanged(before, after)` (I6), used in
+    every test. `CourseOfferingTest` (12: construction validation, lock guard);
+    `EnrollmentServiceEnrollTest` (18: all requested cases plus blank offering id, invalid-before-
+    not-found and offering-before-learner precedence, already-enrolled-but-now-ineligible).
+  - Doc sync: CLAUDE.md and DESIGN.md lines naming `assertStateInvariants` updated to the new helper names.
+- **Decision:** EDITED — accepted the generated code; resolved the visibility conflict myself (above).
+  AI additions to confirm: duplicate prerequisites rejected; extra precedence tests; helper renamed.
+- **Files / decisions informed:** `src/main/java/com/coursewaitlist/domain/*`,
+  `src/main/java/com/coursewaitlist/service/EnrollmentService.java`,
+  `src/test/java/com/coursewaitlist/domain/{CourseOfferingTest,InvariantAssertions}.java`,
+  `src/test/java/com/coursewaitlist/service/EnrollmentServiceEnrollTest.java`, CLAUDE.md, DESIGN.md.
+- **Verification:** `./mvnw test`: 31 tests, 0 failures (run by Claude). Domain grep shows no Spring
+  imports. <Fill in: your own review of the code / anything you changed.>
 ```
