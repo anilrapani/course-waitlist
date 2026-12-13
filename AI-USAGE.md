@@ -12,6 +12,8 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
 | AI-01 & AI-02 | Requirement analysis | EDITED — gaps folded into CLAUDE.md; 4 open choices decided by me | Read review against brief; re-read updated CLAUDE.md |
 | AI-03 | Domain layer + `enroll` service | EDITED — accepted code; chose lock-guarded public mutators when my two prompts conflicted | `./mvnw test` 31/31 green; <my code review> |
 | AI-04 | Enroll path + test | EDITED — chose lock-guarded public mutators when AI-03 and AI-04 prompts conflicted | `./mvnw test` 31/31 green; <my code review> | 
+| AI-05 | Drop + promotion + skip policy | <ACCEPTED / EDITED — fill in> | `./mvnw test` 49/49 green; I4/I5 asserted in every drop test; <my code review> |
+| AI-06 | Concurrency tests | <ACCEPTED / EDITED — fill in>; no production locking change (no race found) | 60/60 runs green ×20 repeats; with locking removed 41/60 fail; <my code review> |
 
 
 ## Entries
@@ -105,4 +107,46 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
   `src/test/java/com/coursewaitlist/service/EnrollmentServiceEnrollTest.java`, CLAUDE.md, DESIGN.md.
 - **Verification:** `./mvnw test`: 31 tests, 0 failures (run by Claude). Domain grep shows no Spring
   imports. <Fill in: your own review of the code / anything you changed.>
+
+### AI-05 · Drop + promotion + skip policy
+- **Prompt:** "Implement EnrollmentService.drop(offeringId, learnerId) per CLAUDE.md, under the same
+  per-offering lock:
+  - enrolled learner: remove, then promote: poll waitlist head; re-check prerequisites against the
+    LearnerDirectory NOW; if eligible enroll it and stop; if ineligible remove it (skip-and-remove policy),
+    record it in the skipped list, continue. Return Dropped(promoted, skipped).
+  - waitlisted learner: remove from queue, keep others' order, return LeftWaitlist (no promotion).
+  - otherwise NotEnrolled; invalid/unknown -> InvalidRequest / NotFound. No mutation on rejected paths.
+  Tests (EnrollmentServiceDropTest): FIFO promotion (A,B,C queued, drop -> A enrolled, B,C order kept),
+  skip ineligible head then promote next, all waitlisted ineligible -> seat stays open and waitlist empty,
+  repeated drop -> second returns NotEnrolled and no second promotion, drop of never-enrolled learner,
+  leave waitlist, re-enroll after drop goes to back of queue, invalid input. assertInvariants in every test,
+  now including I4 and I5."
+- **Response summary:**
+  - Service: `drop` follows the CLAUDE.md drop check order (invalid -> offering not found -> learner not
+    found -> enrolled -> waitlisted -> NotEnrolled). Blank ids and an unknown offering are resolved before
+    locking; everything else, including promotion, runs inside the offering's `withLock`. Promotion polls
+    the head, reads eligibility from the `LearnerDirectory` at that moment, seats the first eligible
+    learner and stops (at most one seated per drop); ineligible heads are removed and returned in
+    `skipped` in waitlist order; if none is eligible, the waitlist ends empty and the seat stays free.
+    A learner missing from the directory counts as ineligible (fallback only; learners are never deleted).
+  - Invariants: new overload `InvariantAssertions.assertInvariants(before, after, offering, learners)`.
+    It runs I1–I3 and the known-learner check on `after`, plus I4 (learners already waiting keep relative
+    order, new entries join at the back, at most one newly seated, every entry ahead of a promoted learner
+    was removed and is ineligible) and I5 (every newly seated learner is eligible). It takes the offering
+    instead of a capacity because I5 needs the prerequisites, which the snapshot does not carry.
+  - Tests: `EnrollmentServiceDropTest` (18): all requested cases, plus an ineligible learner behind the
+    promoted one staying on the waitlist, drop with an empty waitlist, unknown learner, unknown offering
+    and blank offering ids. Every test calls the before/after check; rejected paths also call
+    `assertUnchanged`.
+  - Limits flagged by Claude: the I4 check cannot prove that learners removed with *no* promotion were
+    ineligible (from snapshots alone that looks like a learner leaving), so the all-ineligible test asserts
+    `skipped` directly. The enroll tests still use the after-only helper. CLAUDE.md and DESIGN.md still
+    name the I4/I5 helper `assertTransition(before, result, after, learnerDirectory)`.
+- **Decision:** <ACCEPTED / EDITED — fill in, incl. whether to update CLAUDE.md / DESIGN.md helper name
+  and move the enroll tests to the before/after check>
+- **Files / decisions informed:** `src/main/java/com/coursewaitlist/service/EnrollmentService.java`
+  (`drop`, `promote`), `src/test/java/com/coursewaitlist/domain/InvariantAssertions.java` (I4/I5 overload),
+  `src/test/java/com/coursewaitlist/service/EnrollmentServiceDropTest.java`.
+- **Verification:** `./mvnw test`: 49 tests, 0 failures (run by Claude). <Fill in: your own review of
+  the code / anything you changed.>
 ```
