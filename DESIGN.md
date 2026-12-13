@@ -1,5 +1,8 @@
 # course-waitlist — Design
 
+Final design for this assessment. Known limits and follow-up risks are listed in
+[LIMITATIONS.md](LIMITATIONS.md); how to build and run it is in [README.md](README.md).
+
 ## 1. Scope & service boundary
 
 A service that handles **enroll**, **drop** and **FIFO waitlist promotion** for one course offering.
@@ -9,9 +12,11 @@ A service that handles **enroll**, **drop** and **FIFO waitlist promotion** for 
   - frontend, catalog, payments, auth, multiple terms, database, deployment, configurable policy
   - learner and offering management (data is seeded)
   - notifications (learners see their status through the read endpoint)
-- **Boundary:** the domain (`com.coursewaitlist.domain`) is plain Java with no Spring imports. A plain
-  Java service owns the state and the locking, and Spring config wires it up. The controller is a thin
-  adapter that maps results to HTTP.
+- **Boundary:** the domain (`com.coursewaitlist.domain`) is plain Java with no Spring imports. Each
+  offering aggregate owns its state and its lock. A plain Java service (`com.coursewaitlist.service`)
+  holds the policy (check order, eligibility, promotion) and runs every operation under the offering's
+  lock. Spring config (`com.coursewaitlist.config`) wires it up and seeds data. The controller
+  (`com.coursewaitlist.web`) is a thin adapter that maps results to HTTP.
 - **Runtime:** Java 21, a single JVM, in-memory storage. State is lost on restart.
 
 ## 2. Assumptions
@@ -36,9 +41,14 @@ A service that handles **enroll**, **drop** and **FIFO waitlist promotion** for 
 
 - **Learner** (immutable): `id` and `completedCourses`. Learners live in an in-memory store backed by a
   `ConcurrentHashMap`. Tests can replace a learner's record to change their eligibility.
-- **Offering:** `id`, `capacity`, `prerequisites` (ordered), the `enrolled` set, and the `waitlist`
-  (a FIFO queue).
+- **CourseOffering** (aggregate): `id`, `capacity`, `prerequisites` (ordered), the `enrolled` set
+  (seating order), the `waitlist` (a FIFO queue of `WaitlistEntry`), and one fair `ReentrantLock`.
+  Its methods guard I1 and I2 and refuse to run unless the caller holds the lock (§6).
+- **WaitlistEntry**`(learnerId, sequence, joinedAt)`: `sequence` is assigned by the offering and strictly
+  increasing; `joinedAt` is informational.
 - **OfferingSnapshot**`(offeringId, capacity, enrolled, waitlist)`: an immutable copy taken under the lock.
+- **LearnerDirectory** and **OfferingRepository**: lookup interfaces with seeded in-memory
+  implementations.
 
 Results are sealed interfaces implemented by records, so callers must handle every outcome:
 
@@ -123,7 +133,7 @@ The learners behind them each move up one position. By I3, no seat was free, so 
 - **Persistence:** in memory only. State is lost on restart.
 - **Production equivalent** (documented, not built): store the offering and waitlist as rows. Either
   lock the offering row (`SELECT … FOR UPDATE`) for the whole transaction, or use optimistic versioning
-  (a version column, retrying on conflict). Give waitlist entries a sequence number so that FIFO order
+  (a version column, retrying on conflict). Persist each waitlist entry's `sequence` so that FIFO order
   doesn't depend on insert timing.
 
 ## 7. API
@@ -153,6 +163,9 @@ result. Every JSON body has an `outcome` field plus that result's fields. The ma
 **Why 202 for `WAITLISTED`:** the request is accepted but the seat isn't granted yet. It may be granted
 later, by promotion.
 
+Errors that never reach the controller's mapping (wrong content type 415, wrong method 405, unexpected
+500) use Spring's default error body, without `outcome`. See [LIMITATIONS.md](LIMITATIONS.md).
+
 **Seed data** (`SeedDataConfig`, in memory, reset on restart): offering `CS201`, capacity 2, prerequisite
 `CS101`. Learners `L1`–`L4` and `L6` have completed `CS101`; `L5` has not.
 
@@ -176,3 +189,27 @@ later, by promotion.
   and multi-instance deployment are deferred to the production equivalent in §6.
 - **Asymmetric idempotency.** A repeated enroll succeeds quietly, but a repeated drop returns 409. This
   favours safe retries for enroll and surfaces client errors for drop.
+- **Lock on the aggregate vs. in the service.** Putting the lock on `CourseOffering` lets the aggregate
+  enforce it: its methods are public but throw unless the caller holds the lock, so the service can live
+  in its own package. The cost is that `withLock` accepts any code, so callers must not nest a second
+  offering's lock inside it.
+- **Plan-then-apply drops.** Doing every eligibility lookup before changing anything means a failing
+  lookup leaves the offering untouched, with no rollback code. The cost is walking the waitlist head
+  twice (once to plan, once to apply).
+
+## 9. Testing
+
+Every service and API test asserts the invariants through `InvariantAssertions` (§4); every
+rejected-path test also asserts no state change (I6).
+
+| Test class | What it covers |
+|---|---|
+| `CourseOfferingTest` | Construction validation; the lock rule for reads and writes. |
+| `EnrollmentServiceEnrollTest` | Every enroll outcome and the enroll check order. |
+| `EnrollmentServiceDropTest` | Drop, FIFO promotion, skip-and-remove, leaving the waitlist, positions after shifts, re-enrolling after drop or skip, and atomicity when the learner directory fails. |
+| `EnrollmentServiceSnapshotTest` | The read path: found, invalid id, unknown offering. |
+| `EnrollmentConcurrencyTest` | `@RepeatedTest(20)` races with a start gate and timeouts: 50 learners into 10 seats, 20 duplicate enrolls, interleaved drops and enrolls with skips. |
+| `EnrollmentControllerTest` | `@WebMvcTest`: every result's status code and exact JSON body. |
+| `SeededApiTest` | Full context with the real seed data over HTTP. |
+
+The concurrency tests were checked against a version with locking removed: 41 of 60 runs failed.
