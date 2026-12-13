@@ -71,8 +71,11 @@ snapshot after it.
   `InvalidRequest`, `NotFound`, `NotEnrolled`. A `Dropped` result with skipped learners and nobody
   promoted *does* change state.
 
-Every test asserts these through `InvariantAssertions`. It has `assertStateInvariants(snapshot)` and
-`assertTransition(before, result, after, learnerStore)`.
+Every test asserts these through `InvariantAssertions`:
+- `assertInvariants(snapshot, capacity[, learnerDirectory])` checks I1–I3 and that only known learners
+  are in state.
+- `assertUnchanged(before, after)` checks I6.
+- `assertTransition(before, result, after, learnerDirectory)` checks I4 and I5. It arrives with drop.
 
 ## 5. Enrollment & promotion rules
 

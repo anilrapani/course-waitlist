@@ -70,7 +70,8 @@ I5 every learner newly enrolled by the operation is eligible per the learner sto
 I6 rejected operations do not change state. "Rejected" = AlreadyEnrolled, AlreadyWaitlisted,
    PrerequisiteNotMet, InvalidRequest, NotFound, NotEnrolled. (Dropped with skipped and no promotion
    DOES change state.)
-API: assertStateInvariants(snapshot) and assertTransition(before, result, after, learnerStore).
+API: assertInvariants(snapshot, capacity[, learnerDirectory]) (I1–I3 + only known learners in state),
+assertUnchanged(before, after) (I6), assertTransition(before, result, after, learnerDirectory) (I4/I5, with drop).
 
 ## Concurrency
 One fair ReentrantLock (new ReentrantLock(true)) per offering, held for the entire enroll or

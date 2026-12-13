@@ -12,15 +12,20 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * Aggregate for one course offering: seats and FIFO waitlist.
  *
- * <p>Not thread-safe. Every read and mutation must happen while holding the offering's lock
- * (owned by the service). Public accessors return read-only views; state changes only through the
- * package-private mutators, which also guard the structural invariants (I1, I2) and throw
- * {@link IllegalStateException} if a caller breaks them. Policy decisions (eligibility, promotion,
- * result types) belong to the service, not here.
+ * <p>Concurrency: each offering owns one fair {@link ReentrantLock}. A whole operation (all checks
+ * plus the state change) runs inside {@link #withLock}. Mutators throw {@link IllegalStateException}
+ * unless the calling thread holds this lock, so check-then-act outside the lock is impossible.
+ * They also guard the structural invariants I1 (capacity) and I2 (no duplicates).
+ * {@link #snapshot()} takes the lock itself. Other accessors read live state and must be called
+ * inside {@code withLock}.
+ *
+ * <p>Policy (check order, eligibility at promotion, result types) belongs to the service, not here.
  */
 public final class CourseOffering {
 
@@ -29,6 +34,7 @@ public final class CourseOffering {
 	private final List<String> prerequisites;
 	private final LinkedHashSet<String> enrolled = new LinkedHashSet<>();
 	private final ArrayDeque<WaitlistEntry> waitlist = new ArrayDeque<>();
+	private final ReentrantLock lock = new ReentrantLock(true);
 	private long nextSequence = 1;
 
 	public CourseOffering(String id, int capacity, List<String> prerequisites) {
@@ -98,14 +104,38 @@ public final class CourseOffering {
 		return enrolled.size() < capacity;
 	}
 
-	public OfferingSnapshot snapshot() {
-		return new OfferingSnapshot(id, capacity, List.copyOf(enrolled),
-				waitlist.stream().map(WaitlistEntry::learnerId).toList());
+	/**
+	 * Prerequisites the learner has not completed, in declared order. Empty means eligible (the rule:
+	 * completedCourses contains ALL prerequisites). Prerequisites are immutable, so this needs no lock.
+	 */
+	public List<String> missingPrerequisites(Learner learner) {
+		return prerequisites.stream()
+				.filter(course -> !learner.completedCourses().contains(course))
+				.toList();
 	}
 
-	// ---- mutators: package-private, called by the service under the offering lock ----
+	/** Consistent copy of the current state, taken under the offering lock. */
+	public OfferingSnapshot snapshot() {
+		return withLock(() -> new OfferingSnapshot(id, capacity, List.copyOf(enrolled),
+				waitlist.stream().map(WaitlistEntry::learnerId).toList()));
+	}
 
-	void seat(String learnerId) {
+	// ---- locking ----
+
+	/** Runs {@code action} while holding this offering's fair lock. Reentrant. */
+	public <T> T withLock(Supplier<T> action) {
+		lock.lock();
+		try {
+			return action.get();
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	// ---- mutators: callable only while holding this offering's lock ----
+
+	public void seat(String learnerId) {
+		requireLockHeld();
 		requireAbsent(learnerId);
 		if (!hasFreeSeat()) {
 			throw new IllegalStateException("no free seat in " + id);
@@ -113,18 +143,21 @@ public final class CourseOffering {
 		enrolled.add(learnerId);
 	}
 
-	boolean unseat(String learnerId) {
+	public boolean unseat(String learnerId) {
+		requireLockHeld();
 		return enrolled.remove(learnerId);
 	}
 
-	WaitlistEntry appendToWaitlist(String learnerId, Instant joinedAt) {
+	public WaitlistEntry appendToWaitlist(String learnerId, Instant joinedAt) {
+		requireLockHeld();
 		requireAbsent(learnerId);
 		WaitlistEntry entry = new WaitlistEntry(learnerId, nextSequence++, joinedAt);
 		waitlist.addLast(entry);
 		return entry;
 	}
 
-	boolean removeFromWaitlist(String learnerId) {
+	public boolean removeFromWaitlist(String learnerId) {
+		requireLockHeld();
 		for (Iterator<WaitlistEntry> it = waitlist.iterator(); it.hasNext();) {
 			if (it.next().learnerId().equals(learnerId)) {
 				it.remove();
@@ -134,8 +167,15 @@ public final class CourseOffering {
 		return false;
 	}
 
-	Optional<WaitlistEntry> pollWaitlistHead() {
+	public Optional<WaitlistEntry> pollWaitlistHead() {
+		requireLockHeld();
 		return Optional.ofNullable(waitlist.pollFirst());
+	}
+
+	private void requireLockHeld() {
+		if (!lock.isHeldByCurrentThread()) {
+			throw new IllegalStateException("offering " + id + " mutated without holding its lock");
+		}
 	}
 
 	private void requireAbsent(String learnerId) {

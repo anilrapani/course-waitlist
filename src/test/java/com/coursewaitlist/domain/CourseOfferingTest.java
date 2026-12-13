@@ -1,6 +1,6 @@
 package com.coursewaitlist.domain;
 
-import static com.coursewaitlist.domain.InvariantAssertions.assertStateInvariants;
+import static com.coursewaitlist.domain.InvariantAssertions.assertInvariants;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -19,7 +19,7 @@ class CourseOfferingTest {
 		OfferingSnapshot snapshot = offering.snapshot();
 		assertThat(snapshot).isEqualTo(new OfferingSnapshot("CS201", 2, List.of(), List.of()));
 		assertThat(offering.prerequisites()).containsExactly("CS101", "MATH101");
-		assertStateInvariants(snapshot);
+		assertInvariants(snapshot, 2);
 	}
 
 	@Test
@@ -28,7 +28,7 @@ class CourseOfferingTest {
 
 		assertThat(offering.capacity()).isEqualTo(1);
 		assertThat(offering.hasFreeSeat()).isTrue();
-		assertStateInvariants(offering.snapshot());
+		assertInvariants(offering.snapshot(), 1);
 	}
 
 	@Test
@@ -84,6 +84,30 @@ class CourseOfferingTest {
 		prerequisites.add("MATH101");
 
 		assertThat(offering.prerequisites()).containsExactly("CS101");
-		assertStateInvariants(offering.snapshot());
+		assertInvariants(offering.snapshot(), 1);
+	}
+
+	@Test
+	void seat_withoutHoldingLock_throwsIllegalState() {
+		CourseOffering offering = new CourseOffering("CS201", 1, List.of());
+
+		assertThatThrownBy(() -> offering.seat("alice"))
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("lock");
+		assertInvariants(offering.snapshot(), 1);
+		assertThat(offering.snapshot().enrolled()).isEmpty();
+	}
+
+	@Test
+	void seat_insideWithLock_seatsLearner() {
+		CourseOffering offering = new CourseOffering("CS201", 1, List.of());
+
+		offering.withLock(() -> {
+			offering.seat("alice");
+			return null;
+		});
+
+		assertThat(offering.snapshot().enrolled()).containsExactly("alice");
+		assertInvariants(offering.snapshot(), 1);
 	}
 }
