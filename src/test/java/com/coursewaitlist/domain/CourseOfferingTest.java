@@ -9,6 +9,8 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class CourseOfferingTest {
 
@@ -27,7 +29,7 @@ class CourseOfferingTest {
 		CourseOffering offering = new CourseOffering("CS201", 1, List.of());
 
 		assertThat(offering.capacity()).isEqualTo(1);
-		assertThat(offering.hasFreeSeat()).isTrue();
+		assertThat(offering.withLock(offering::hasFreeSeat)).isTrue();
 		assertInvariants(offering.snapshot(), 1);
 	}
 
@@ -108,6 +110,32 @@ class CourseOfferingTest {
 		});
 
 		assertThat(offering.snapshot().enrolled()).containsExactly("alice");
+		assertInvariants(offering.snapshot(), 1);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "hasFreeSeat", "isEnrolled", "waitlistPosition", "waitlistedLearnerIds" })
+	void read_withoutHoldingLock_throwsIllegalState(String read) {
+		CourseOffering offering = new CourseOffering("CS201", 1, List.of());
+		Runnable call = switch (read) {
+			case "hasFreeSeat" -> offering::hasFreeSeat;
+			case "isEnrolled" -> () -> offering.isEnrolled("alice");
+			case "waitlistPosition" -> () -> offering.waitlistPosition("alice");
+			case "waitlistedLearnerIds" -> offering::waitlistedLearnerIds;
+			default -> throw new IllegalArgumentException(read);
+		};
+
+		assertThatThrownBy(call::run)
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("lock");
+		assertInvariants(offering.snapshot(), 1);
+	}
+
+	@Test
+	void snapshot_withoutHoldingLock_isAllowed() {
+		CourseOffering offering = new CourseOffering("CS201", 1, List.of());
+
+		assertThat(offering.snapshot()).isEqualTo(new OfferingSnapshot("CS201", 1, List.of(), List.of()));
 		assertInvariants(offering.snapshot(), 1);
 	}
 }

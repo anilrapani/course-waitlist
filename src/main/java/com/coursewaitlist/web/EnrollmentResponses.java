@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import com.coursewaitlist.domain.DropResult;
 import com.coursewaitlist.domain.EnrollResult;
 import com.coursewaitlist.domain.OfferingSnapshot;
+import com.coursewaitlist.domain.SnapshotResult;
 
 /**
  * Maps domain results to HTTP status + JSON body. Every body has an {@code "outcome"} discriminator
@@ -45,16 +46,21 @@ final class EnrollmentResponses {
 		};
 	}
 
-	static ResponseEntity<Map<String, Object>> of(OfferingSnapshot s) {
-		return body(HttpStatus.OK, "OFFERING", "offeringId", s.offeringId(), "capacity", s.capacity(),
-				"enrolled", s.enrolled(), "waitlist", s.waitlist());
+	static ResponseEntity<Map<String, Object>> of(SnapshotResult result) {
+		return switch (result) {
+			case SnapshotResult.Found(OfferingSnapshot s) -> body(HttpStatus.OK, "OFFERING",
+					"offeringId", s.offeringId(), "capacity", s.capacity(),
+					"enrolled", s.enrolled(), "waitlist", s.waitlist());
+			case SnapshotResult.InvalidRequest r -> invalid(r.reason());
+			case SnapshotResult.NotFound r -> notFound(r.what());
+		};
 	}
 
 	static ResponseEntity<Map<String, Object>> invalid(String reason) {
 		return body(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "reason", reason);
 	}
 
-	static ResponseEntity<Map<String, Object>> notFound(String what) {
+	private static ResponseEntity<Map<String, Object>> notFound(String what) {
 		return body(HttpStatus.NOT_FOUND, "NOT_FOUND", "what", what);
 	}
 

@@ -47,6 +47,7 @@ EnrollResult: Enrolled | Waitlisted(position) | AlreadyEnrolled | AlreadyWaitlis
               | PrerequisiteNotMet(missing) | InvalidRequest(reason) | NotFound(what)
 DropResult:   Dropped(Optional<String> promoted, List<String> skipped) | LeftWaitlist | NotEnrolled
               | InvalidRequest(reason) | NotFound(what)
+SnapshotResult: Found(OfferingSnapshot) | InvalidRequest(reason) | NotFound(what)
 ```
 
 `missing` follows the offering's prerequisite order. `skipped` follows waitlist order.
@@ -72,10 +73,13 @@ snapshot after it.
   promoted *does* change state.
 
 Every test asserts these through `InvariantAssertions`:
-- `assertInvariants(snapshot, capacity[, learnerDirectory])` checks I1–I3 and that only known learners
-  are in state.
-- `assertUnchanged(before, after)` checks I6.
-- `assertTransition(before, result, after, learnerDirectory)` checks I4 and I5. It arrives with drop.
+- `assertInvariants(before, after, offering, learnerDirectory)` checks I1–I3 and that only known learners
+  are in state on `after`, plus I4 and I5 between `before` and `after`. Service and API tests use it,
+  with one operation between the two snapshots.
+- `assertUnchanged(before, after)` checks I6. Every rejected-path test uses it.
+- `assertInvariants(snapshot, capacity[, learnerDirectory])` checks I1–I3 only. Domain tests and
+  concurrency tests use it; the concurrency tests run many operations between snapshots, so they
+  check FIFO order and promoted learners' eligibility directly instead.
 
 ## 5. Enrollment & promotion rules
 
@@ -94,6 +98,11 @@ through the waitlist from the head:
 The result is `Dropped(promoted, skipped)`. Ineligible learners behind the promoted one stay on the
 waitlist; they are only checked when they reach the head.
 
+The drop is **planned, then applied**. Every eligibility lookup happens first, while nothing has changed.
+Only then is the seat freed, the skipped learners removed and the promoted learner seated. These steps
+are in-memory and cannot fail while the invariants hold. So if the learner directory throws mid-lookup,
+the offering is left exactly as it was.
+
 **Drop by a waitlisted learner.** The learner leaves the waitlist and nobody is promoted (`LeftWaitlist`).
 The learners behind them each move up one position. By I3, no seat was free, so there is nothing to fill.
 
@@ -105,6 +114,9 @@ The learners behind them each move up one position. By I3, no seat was free, so 
   promotion. Nothing is checked outside the lock and then acted on inside it.
 - **Arrival order** is the order in which requests acquire the lock, not the order the HTTP server
   received them. A fair lock keeps the two orders close.
+- **The lock rule is enforced, not just documented.** Every `CourseOffering` read or write of mutable
+  state throws `IllegalStateException` unless the caller holds that offering's lock. Code outside the
+  lock reads state only through `snapshot()`, which takes the lock itself.
 - **Snapshots** are copied while the lock is held, so readers never see a half-finished operation.
 - **Eligibility reads** use immutable learner records in a `ConcurrentHashMap`. Each read sees one
   complete record.
@@ -135,6 +147,7 @@ result. Every JSON body has an `outcome` field plus that result's fields. The ma
 | | | `INVALID_REQUEST` | 400 | `reason` |
 | | | `NOT_FOUND` | 404 | `what` |
 | `GET /offerings/{offeringId}` | — | `OFFERING` | 200 | `offeringId`, `capacity`, `enrolled` (seating order), `waitlist` (arrival order) |
+| | | `INVALID_REQUEST` | 400 | `reason` (blank offering id) |
 | | | `NOT_FOUND` | 404 | `what`: `offering` |
 
 **Why 202 for `WAITLISTED`:** the request is accepted but the seat isn't granted yet. It may be granted

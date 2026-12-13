@@ -47,9 +47,7 @@ public class EnrollmentController {
 
 	@GetMapping
 	public ResponseEntity<Map<String, Object>> get(@PathVariable String offeringId) {
-		return service.snapshot(offeringId)
-				.map(EnrollmentResponses::of)
-				.orElseGet(() -> EnrollmentResponses.notFound("offering"));
+		return EnrollmentResponses.of(service.snapshot(offeringId));
 	}
 
 	/** Missing or malformed JSON body -> 400 INVALID_REQUEST, same shape as the service's rejection. */

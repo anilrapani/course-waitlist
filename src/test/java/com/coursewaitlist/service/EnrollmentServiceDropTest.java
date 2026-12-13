@@ -3,6 +3,7 @@ package com.coursewaitlist.service;
 import static com.coursewaitlist.domain.InvariantAssertions.assertInvariants;
 import static com.coursewaitlist.domain.InvariantAssertions.assertUnchanged;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -23,6 +24,7 @@ import com.coursewaitlist.domain.EnrollResult;
 import com.coursewaitlist.domain.InMemoryLearnerDirectory;
 import com.coursewaitlist.domain.InMemoryOfferingRepository;
 import com.coursewaitlist.domain.Learner;
+import com.coursewaitlist.domain.LearnerDirectory;
 import com.coursewaitlist.domain.OfferingSnapshot;
 
 /**
@@ -160,6 +162,84 @@ class EnrollmentServiceDropTest {
 		assertThat(result).isEqualTo(new DropResult.LeftWaitlist());
 		assertThat(offering.snapshot().enrolled()).containsExactly("alice", "bob");
 		assertThat(offering.snapshot().waitlist()).containsExactly("carol", "erin");
+		assertInvariants(before, offering.snapshot(), offering, learners);
+	}
+
+	@Test
+	void drop_directoryFailsDuringPromotion_leavesStateUnchanged() {
+		queue("carol", "dave");
+		learners.updateCompletedCourses("carol", Set.of()); // forces the lookup of dave too
+		LearnerDirectory failingOnDave = id -> {
+			if ("dave".equals(id)) {
+				throw new IllegalStateException("directory unavailable");
+			}
+			return learners.findById(id);
+		};
+		EnrollmentService failingService = new EnrollmentService(
+				new InMemoryOfferingRepository(List.of(offering)), failingOnDave, Clock.systemUTC());
+		OfferingSnapshot before = offering.snapshot();
+
+		assertThatThrownBy(() -> failingService.drop(OFFERING, "alice"))
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessage("directory unavailable");
+
+		assertUnchanged(before, offering.snapshot());
+		assertInvariants(before, offering.snapshot(), offering, learners);
+	}
+
+	@Test
+	void enroll_skippedLearnerStillIneligible_returnsPrerequisiteNotMet() {
+		queue("carol", "dave");
+		learners.updateCompletedCourses("carol", Set.of("CS101"));
+		service.drop(OFFERING, "alice"); // carol skipped and removed; dave promoted
+		OfferingSnapshot before = offering.snapshot();
+
+		EnrollResult result = service.enroll(OFFERING, "carol");
+
+		assertThat(result).isEqualTo(new EnrollResult.PrerequisiteNotMet(List.of("MATH101")));
+		assertUnchanged(before, offering.snapshot());
+		assertInvariants(before, offering.snapshot(), offering, learners);
+	}
+
+	@Test
+	void enroll_skippedLearnerEligibleAgain_joinsBackOfQueue() {
+		queue("carol", "dave", "erin");
+		learners.updateCompletedCourses("carol", Set.of());
+		service.drop(OFFERING, "alice"); // carol skipped and removed; dave promoted; waitlist [erin]
+		learners.updateCompletedCourses("carol", ALL_PREREQS);
+		OfferingSnapshot before = offering.snapshot();
+
+		EnrollResult result = service.enroll(OFFERING, "carol");
+
+		assertThat(result).isEqualTo(new EnrollResult.Waitlisted(2));
+		assertThat(offering.snapshot().waitlist()).containsExactly("erin", "carol");
+		assertInvariants(before, offering.snapshot(), offering, learners);
+	}
+
+	@Test
+	void enroll_afterHeadPromoted_alreadyWaitlistedReportsShiftedPosition() {
+		queue("carol", "dave", "erin");
+		assertThat(service.enroll(OFFERING, "erin")).isEqualTo(new EnrollResult.AlreadyWaitlisted(3));
+		service.drop(OFFERING, "alice"); // carol promoted; waitlist [dave, erin]
+		OfferingSnapshot before = offering.snapshot();
+
+		EnrollResult result = service.enroll(OFFERING, "erin");
+
+		assertThat(result).isEqualTo(new EnrollResult.AlreadyWaitlisted(2));
+		assertUnchanged(before, offering.snapshot());
+		assertInvariants(before, offering.snapshot(), offering, learners);
+	}
+
+	@Test
+	void enroll_afterEarlierLearnerLeaves_alreadyWaitlistedReportsShiftedPosition() {
+		queue("carol", "dave", "erin");
+		service.drop(OFFERING, "carol"); // LeftWaitlist; waitlist [dave, erin]
+		OfferingSnapshot before = offering.snapshot();
+
+		EnrollResult result = service.enroll(OFFERING, "erin");
+
+		assertThat(result).isEqualTo(new EnrollResult.AlreadyWaitlisted(2));
+		assertUnchanged(before, offering.snapshot());
 		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 

@@ -47,14 +47,18 @@ EnrollResult: Enrolled, Waitlisted(position), AlreadyEnrolled, AlreadyWaitlisted
               PrerequisiteNotMet(missing), InvalidRequest(reason), NotFound(what)
 DropResult:   Dropped(Optional<String> promoted, List<String> skipped), LeftWaitlist, NotEnrolled,
               InvalidRequest(reason), NotFound(what)
+SnapshotResult: Found(OfferingSnapshot), InvalidRequest(reason), NotFound(what)
 NotFound.what is "offering" or "learner".
 OfferingSnapshot(offeringId, capacity, List<String> enrolled, List<String> waitlist) — copied under the
 lock; waitlist in arrival order. Used by GET and by InvariantAssertions.
+All CourseOffering reads and writes of mutable state require the offering lock (enforced); outside
+code reads only via snapshot(). Drop is plan-then-apply: all LearnerDirectory lookups happen before
+any state change, so a failing lookup leaves the offering untouched.
 
 ## HTTP
 POST   /offerings/{offeringId}/enrollments              body {"learnerId": "..."}  -> EnrollResult
 DELETE /offerings/{offeringId}/enrollments/{learnerId}                             -> DropResult
-GET    /offerings/{offeringId}                                                      -> OfferingSnapshot
+GET    /offerings/{offeringId}                                                      -> SnapshotResult
 Status: Enrolled 201, Waitlisted 202 (request accepted, seat not yet granted), Already* 200,
         PrerequisiteNotMet 422, InvalidRequest 400, NotFound 404, Dropped/LeftWaitlist 200, NotEnrolled 409.
 JSON body always carries an "outcome" discriminator (e.g. "ENROLLED", "WAITLISTED") plus the record's
@@ -70,8 +74,11 @@ I5 every learner newly enrolled by the operation is eligible per the learner sto
 I6 rejected operations do not change state. "Rejected" = AlreadyEnrolled, AlreadyWaitlisted,
    PrerequisiteNotMet, InvalidRequest, NotFound, NotEnrolled. (Dropped with skipped and no promotion
    DOES change state.)
-API: assertInvariants(snapshot, capacity[, learnerDirectory]) (I1–I3 + only known learners in state),
-assertUnchanged(before, after) (I6), assertTransition(before, result, after, learnerDirectory) (I4/I5, with drop).
+API: assertInvariants(before, after, offering, learnerDirectory) — I1–I3 + only known learners on
+`after`, plus I4/I5 between before and after; use it in every service/API test (one operation between
+snapshots). assertUnchanged(before, after) — I6, on every rejected path. assertInvariants(snapshot,
+capacity[, learnerDirectory]) — I1–I3 only, for domain tests and concurrency tests (many operations
+between snapshots).
 
 ## Concurrency
 One fair ReentrantLock (new ReentrantLock(true)) per offering, held for the entire enroll or

@@ -12,7 +12,7 @@ import com.coursewaitlist.domain.EnrollResult;
 import com.coursewaitlist.domain.Learner;
 import com.coursewaitlist.domain.LearnerDirectory;
 import com.coursewaitlist.domain.OfferingRepository;
-import com.coursewaitlist.domain.OfferingSnapshot;
+import com.coursewaitlist.domain.SnapshotResult;
 import com.coursewaitlist.domain.WaitlistEntry;
 
 /**
@@ -102,8 +102,12 @@ public final class EnrollmentService {
 		if (learners.findById(learnerId).isEmpty()) {
 			return new DropResult.NotFound("learner");
 		}
-		if (offering.unseat(learnerId)) {
-			return promote(offering);
+		if (offering.isEnrolled(learnerId)) {
+			// Plan first: every directory lookup happens here, before any state changes. If a lookup
+			// throws, the offering is untouched.
+			DropResult.Dropped plan = planPromotion(offering);
+			applyDrop(offering, learnerId, plan);
+			return plan;
 		}
 		if (offering.removeFromWaitlist(learnerId)) {
 			return new DropResult.LeftWaitlist();
@@ -112,21 +116,19 @@ public final class EnrollmentService {
 	}
 
 	/**
-	 * Fills the one seat a drop freed. Works from the waitlist head and re-checks eligibility against
-	 * the learner directory now, because it can change while a learner waits. Ineligible entries are
-	 * removed and reported (skip-and-remove). Stops at the first eligible entry, so at most one learner
-	 * is seated. If no entry is eligible, the waitlist ends empty and the seat stays free.
+	 * Decides how to fill the seat the drop will free, without changing anything. Walks the waitlist
+	 * from the head and re-checks eligibility against the learner directory now, because it can change
+	 * while a learner waits. Ineligible entries are skipped (they will be removed: skip-and-remove).
+	 * Stops at the first eligible entry, so at most one learner is seated. If none is eligible, every
+	 * entry is skipped and the seat stays free.
 	 */
-	private DropResult.Dropped promote(CourseOffering offering) {
+	private DropResult.Dropped planPromotion(CourseOffering offering) {
 		List<String> skipped = new ArrayList<>();
-		Optional<WaitlistEntry> head;
-		while ((head = offering.pollWaitlistHead()).isPresent()) {
-			String candidate = head.get().learnerId();
+		for (String candidate : offering.waitlistedLearnerIds()) {
 			boolean eligible = learners.findById(candidate)
 					.map(learner -> offering.missingPrerequisites(learner).isEmpty())
 					.orElse(false); // learners are never deleted; treat a missing record as ineligible
 			if (eligible) {
-				offering.seat(candidate);
 				return new DropResult.Dropped(Optional.of(candidate), skipped);
 			}
 			skipped.add(candidate);
@@ -134,12 +136,41 @@ public final class EnrollmentService {
 		return new DropResult.Dropped(Optional.empty(), skipped);
 	}
 
-	/** Consistent copy of the offering's state (taken under its lock), or empty if the id is unknown. */
-	public Optional<OfferingSnapshot> snapshot(String offeringId) {
-		if (isBlank(offeringId)) {
-			return Optional.empty();
+	/**
+	 * Applies a plan made under the same lock acquisition. Pure in-memory steps that cannot fail while
+	 * the invariants hold: the skipped learners are exactly the head entries, in order, followed by the
+	 * promoted learner.
+	 */
+	private static void applyDrop(CourseOffering offering, String learnerId, DropResult.Dropped plan) {
+		offering.unseat(learnerId);
+		for (String skippedId : plan.skipped()) {
+			removeHead(offering, skippedId);
 		}
-		return offerings.findById(offeringId).map(CourseOffering::snapshot);
+		plan.promoted().ifPresent(promotedId -> {
+			removeHead(offering, promotedId);
+			offering.seat(promotedId);
+		});
+	}
+
+	private static void removeHead(CourseOffering offering, String expectedLearnerId) {
+		WaitlistEntry head = offering.pollWaitlistHead().orElseThrow();
+		if (!head.learnerId().equals(expectedLearnerId)) {
+			throw new IllegalStateException("waitlist head changed under the lock: expected "
+					+ expectedLearnerId + ", found " + head.learnerId());
+		}
+	}
+
+	/**
+	 * Consistent copy of the offering's state (taken under its lock). Check order matches enroll/drop:
+	 * invalid -> offering not found.
+	 */
+	public SnapshotResult snapshot(String offeringId) {
+		if (isBlank(offeringId)) {
+			return new SnapshotResult.InvalidRequest("offeringId must not be blank");
+		}
+		return offerings.findById(offeringId)
+				.<SnapshotResult>map(offering -> new SnapshotResult.Found(offering.snapshot()))
+				.orElseGet(() -> new SnapshotResult.NotFound("offering"));
 	}
 
 	private static boolean isBlank(String value) {

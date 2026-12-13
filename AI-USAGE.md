@@ -14,6 +14,8 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
 | AI-04 | Enroll path + test | EDITED — chose lock-guarded public mutators when AI-03 and AI-04 prompts conflicted | `./mvnw test` 31/31 green; <my code review> | 
 | AI-05 | Drop + promotion + skip policy | <ACCEPTED / EDITED — fill in> | `./mvnw test` 49/49 green; I4/I5 asserted in every drop test; <my code review> |
 | AI-06 | Concurrency tests | <ACCEPTED / EDITED — fill in>; no production locking change (no race found) | 60/60 runs green ×20 repeats; with locking removed 41/60 fail; <my code review> |
+| AI-07 | Thin REST API + seed data | <ACCEPTED / EDITED — fill in>; JSON key "outcome" (my prompt) replaced "status" (CLAUDE.md) | `./mvnw clean test` 129/129 green; <my code review> |
+| AI-08 | AI code review pass + fixes | EDITED — 8 of 15 findings fixed (7 chosen, plus nit 14 done along the way), 7 deferred | `./mvnw test` 146/146 green; atomicity test shown to fail on the old drop order; <my code review> |
 
 
 ## Entries
@@ -187,4 +189,47 @@ Tool: Claude Code (VS Code extension), model: Claude Opus 5.5 (claude-opus-5-5).
   Production locking unchanged.
 - **Verification:** `./mvnw test -Dtest='*ConcurrencyTest'`: 60 runs, 0 failures; full `./mvnw test`:
   109 tests, 0 failures (run by Claude). Mutation check as above. <Fill in: your own review.>
+
+### AI-08 · AI code review pass
+- **Prompt 1 (review):** "Review the whole codebase as a strict senior reviewer against CLAUDE.md and the
+  acceptance criteria. Focus on: state corruption on rejected paths, check-then-act outside the lock,
+  eligibility not re-checked at promotion, FIFO order violations, missing tests per AC6. List findings
+  with severity and file:line. Do not change code yet."
+- **Prompt 2 (fix):** "fix below / Must fix: 1, 2, 3. / Should fix: 4, 6, 7, then 12, the quick doc fix."
+- **Response summary:** No High-severity bugs. Claude found no problems in the four focus areas on
+  normal paths: rejected paths return before any change, all checks run under the offering lock,
+  eligibility is re-read at promotion, and FIFO holds. It reported 15 findings: 3 Medium, 8 Low and
+  4 Nit. "AC6" is not defined in the repo, so test gaps were mapped to CLAUDE.md and the AI-01 edge
+  cases instead.
+
+| # | Severity | Finding | Accepted / rejected | Why |
+|---|---|---|---|---|
+| 1 | Medium | A drop is not atomic if an exception is thrown partway through: the seat and waitlist head were removed before the directory lookup, with no rollback | Accepted — fixed | Breaks I6 on an error path. Fixed by plan-then-apply: all lookups first, then in-memory changes. A new test makes the directory throw and asserts nothing changed; it fails on the old order. |
+| 2 | Medium | Reads of offering state didn't require the lock; live `enrolled()`/`waitlist()` views could escape it | Accepted — fixed | Leaves room for check-then-act and `ConcurrentModificationException`. Reads now require the lock; live views removed; `snapshot()` is the only unlocked read. |
+| 3 | Medium | Enroll tests checked only I1–I3; `SeededApiTest` checked no invariants | Accepted — fixed | CLAUDE.md requires invariants in every test. Enroll and seeded-API tests now use the before/after I4/I5 check. |
+| 4 | Low | `GET /offerings/%20` returned 404 instead of 400 | Accepted — fixed | Broke the "invalid before not found" check order. New sealed `SnapshotResult` keeps the controller free of logic. |
+| 5 | Low | Wrong content type (415), wrong method (405) and unexpected 500 return Spring's default body with no `outcome` | Rejected (deferred) | Low severity; not in this fix pass. <your reason> |
+| 6 | Low | No test for a skipped learner re-enrolling | Accepted — fixed | Pins down the main cost of skip-and-remove. Two tests: still ineligible -> `PrerequisiteNotMet`; eligible again -> back of queue. |
+| 7 | Low | `AlreadyWaitlisted(position)` never checked after positions shift | Accepted — fixed | CLAUDE.md says position is current. Two tests: after head promoted, after someone ahead leaves. |
+| 8 | Low | No concurrency test changes eligibility during promotion | Rejected (deferred) | Low severity; not in this fix pass. <your reason> |
+| 9 | Low | The domain's own guards (seat when full, duplicate entry, removal keeps order) are untested | Rejected (deferred) | Low severity; not in this fix pass. <your reason> |
+| 10 | Low | Boundaries half covered: capacity 1 via the service, re-enroll when a seat is free, already waitlisted but now ineligible, chains of 2+ skips | Rejected (deferred) | Low severity; not in this fix pass. <your reason> |
+| 11 | Low | The I4 check can't tell "skipped" from "left the waitlist" when nobody is promoted | Rejected (deferred) | Known limit, documented since AI-05; drop tests assert `skipped` directly. <your reason> |
+| 12 | Nit | CLAUDE.md and DESIGN.md named a helper `assertTransition` that was never built | Accepted — fixed | Instructions file must match the code. Both docs now name the real helpers; no `assertTransition` left. |
+| 13 | Nit | `WaitlistEntry.sequence` assigned but never used or tested | Rejected (deferred) | Nit; FIFO comes from the deque and is tested. <your reason> |
+| 14 | Nit | `withLock` accepts any code, so nested locks across offerings could deadlock | Accepted — done during fix 2 | Javadoc note added to `CourseOffering`; with one offering it can't happen. |
+| 15 | Nit | Enroll seats a newcomer whenever a seat is free without checking the waitlist is empty (relies on I3) | Rejected (deferred) | Nit; correct while I3 holds, and I3 is asserted in every test. <your reason> |
+
+- **Other changes in the fix pass:** new public sealed type `SnapshotResult` (beyond the two result
+  types CLAUDE.md originally listed); `CourseOffering` public API narrowed (live views removed, nothing
+  outside tests used them); `EnrollmentResponses.notFound` made private; CLAUDE.md and DESIGN.md
+  updated for `SnapshotResult`, the enforced lock rule, plan-then-apply drops and GET 400.
+- **Decision:** EDITED — I chose which findings to fix (1, 2, 3, 4, 6, 7, 12); the rest are deferred.
+- **Files / decisions informed:** `CourseOffering.java`, `SnapshotResult.java` (new),
+  `EnrollmentService.java`, `EnrollmentController.java`, `EnrollmentResponses.java`;
+  tests `CourseOfferingTest`, `EnrollmentServiceEnrollTest`, `EnrollmentServiceDropTest`,
+  `EnrollmentServiceSnapshotTest` (new), `EnrollmentControllerTest`, `SeededApiTest`; CLAUDE.md, DESIGN.md.
+- **Verification:** `./mvnw clean test`: 146 tests, 0 failures (run by Claude). Mutation check: freeing
+  the seat before the lookups made exactly the new atomicity test fail; code restored afterwards.
+  <Fill in: your own review.>
 ```

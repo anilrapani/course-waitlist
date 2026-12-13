@@ -1,7 +1,6 @@
 package com.coursewaitlist.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -21,6 +20,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.coursewaitlist.domain.DropResult;
 import com.coursewaitlist.domain.EnrollResult;
 import com.coursewaitlist.domain.OfferingSnapshot;
+import com.coursewaitlist.domain.SnapshotResult;
 import com.coursewaitlist.service.EnrollmentService;
 
 /**
@@ -184,7 +184,7 @@ class EnrollmentControllerTest {
 
 	@Test
 	void get_knownOffering_returns200WithSnapshot() {
-		when(service.snapshot("CS201")).thenReturn(Optional.of(
+		when(service.snapshot("CS201")).thenReturn(new SnapshotResult.Found(
 				new OfferingSnapshot("CS201", 2, List.of("L1", "L2"), List.of("L3"))));
 
 		assertThat(mvc.get().uri("/offerings/{id}", "CS201"))
@@ -196,11 +196,21 @@ class EnrollmentControllerTest {
 
 	@Test
 	void get_unknownOffering_returns404() {
-		when(service.snapshot(any())).thenReturn(Optional.empty());
+		when(service.snapshot("NOPE")).thenReturn(new SnapshotResult.NotFound("offering"));
 
 		assertThat(mvc.get().uri("/offerings/{id}", "NOPE"))
 				.hasStatus(HttpStatus.NOT_FOUND)
 				.bodyJson().isStrictlyEqualTo("{\"outcome\":\"NOT_FOUND\",\"what\":\"offering\"}");
+	}
+
+	@Test
+	void get_invalidRequest_returns400WithReason() {
+		when(service.snapshot(" ")).thenReturn(new SnapshotResult.InvalidRequest("offeringId must not be blank"));
+
+		assertThat(mvc.get().uri("/offerings/{id}", " "))
+				.hasStatus(HttpStatus.BAD_REQUEST)
+				.bodyJson().isStrictlyEqualTo(
+						"{\"outcome\":\"INVALID_REQUEST\",\"reason\":\"offeringId must not be blank\"}");
 	}
 
 	// ---- helpers ----

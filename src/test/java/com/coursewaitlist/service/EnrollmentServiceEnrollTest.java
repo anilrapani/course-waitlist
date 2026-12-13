@@ -51,17 +51,20 @@ class EnrollmentServiceEnrollTest {
 
 	@Test
 	void enroll_seatAvailable_returnsEnrolled() {
+		OfferingSnapshot before = offering.snapshot();
+
 		EnrollResult result = service.enroll(OFFERING, "alice");
 
 		assertThat(result).isEqualTo(new EnrollResult.Enrolled());
 		assertThat(offering.snapshot().enrolled()).containsExactly("alice");
 		assertThat(offering.snapshot().waitlist()).isEmpty();
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
 	void enroll_offeringFull_returnsWaitlistedWithPositionInArrivalOrder() {
 		fill();
+		OfferingSnapshot before = offering.snapshot();
 
 		EnrollResult first = service.enroll(OFFERING, "carol");
 		EnrollResult second = service.enroll(OFFERING, "dave");
@@ -70,7 +73,7 @@ class EnrollmentServiceEnrollTest {
 		assertThat(second).isEqualTo(new EnrollResult.Waitlisted(2));
 		assertThat(offering.snapshot().enrolled()).containsExactly("alice", "bob");
 		assertThat(offering.snapshot().waitlist()).containsExactly("carol", "dave");
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -82,7 +85,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.AlreadyEnrolled());
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -96,7 +99,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.AlreadyWaitlisted(2));
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -107,7 +110,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.PrerequisiteNotMet(List.of("CS101", "MATH101")));
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -120,7 +123,7 @@ class EnrollmentServiceEnrollTest {
 		assertThat(result).isEqualTo(new EnrollResult.PrerequisiteNotMet(List.of("MATH101")));
 		assertThat(offering.snapshot().waitlist()).doesNotContain("erin");
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@ParameterizedTest
@@ -133,7 +136,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isInstanceOf(EnrollResult.InvalidRequest.class);
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@ParameterizedTest
@@ -146,7 +149,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isInstanceOf(EnrollResult.InvalidRequest.class);
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -157,7 +160,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.NotFound("learner"));
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -168,7 +171,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.NotFound("offering"));
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -179,7 +182,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isInstanceOf(EnrollResult.InvalidRequest.class);
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -190,7 +193,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.NotFound("offering"));
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	@Test
@@ -203,7 +206,7 @@ class EnrollmentServiceEnrollTest {
 
 		assertThat(result).isEqualTo(new EnrollResult.AlreadyEnrolled());
 		assertUnchanged(before, offering.snapshot());
-		assertInvariants(offering.snapshot(), CAPACITY, learners);
+		assertInvariants(before, offering.snapshot(), offering, learners);
 	}
 
 	/** Seats alice and bob, filling the offering. */
