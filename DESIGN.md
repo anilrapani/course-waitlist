@@ -1,0 +1,137 @@
+# course-waitlist — Design
+
+## 1. Scope & service boundary
+
+A service that handles **enroll**, **drop** and **FIFO waitlist promotion** for one course offering.
+
+- **In scope:** prerequisite eligibility, the capacity limit, waitlist ordering, and promotion when a seat frees up.
+- **Out of scope:**
+  - frontend, catalog, payments, auth, multiple terms, database, deployment, configurable policy
+  - learner and offering management (data is seeded)
+  - notifications (learners see their status through the read endpoint)
+- **Boundary:** the domain (`com.coursewaitlist.domain`) is plain Java with no Spring imports. A plain
+  Java service owns the state and the locking, and Spring config wires it up. The controller is a thin
+  adapter that maps results to HTTP.
+- **Runtime:** Java 21, a single JVM, in-memory storage. State is lost on restart.
+
+## 2. Assumptions
+
+| Decision | Rationale | Rejected alternative |
+|---|---|---|
+| A learner is eligible iff `completedCourses` ⊇ all of the offering's prerequisites. An empty prerequisite set means everyone is eligible. | The simplest rule the brief supports. | Partial credit, or "any of" rules |
+| Eligibility is checked on enroll **and** checked again at promotion. | Eligibility can change while a learner waits. Seating someone who is now ineligible would break I5. | Check only on enroll |
+| An ineligible enroll request is rejected with `PrerequisiteNotMet` and never waitlisted. | Waitlisting a learner who cannot be seated wastes queue positions. | Waitlist them anyway and check at promotion |
+| An ineligible learner at the head of the waitlist is **skipped and removed**. | Keeps the queue made up of learners who can actually be seated. Promotion stays O(skipped). | Skip and retain: the learner keeps their place and is checked again on every later promotion |
+| A duplicate enroll is idempotent: `AlreadyEnrolled` / `AlreadyWaitlisted(position)`, with no state change. | Clients can safely retry. | Return an error, or move the learner to the back |
+| A repeated drop returns `NotEnrolled` (409). | Dropping a seat you don't hold is a client error. This is a deliberate asymmetry with enroll. | Repeated drop is a silent success |
+| Re-enrolling after a drop or a skip is a new request. | Leaving forfeits your place in the queue. | Restore the old position |
+| The waitlist is unbounded. `position` is 1-based and is the learner's current position. | The brief sets no cap. Positions shift as others leave. | A capped waitlist, or a fixed ticket number |
+| Capacity is a fixed positive integer. A value ≤ 0 fails when the offering is created. | Capacity is a domain invariant, not user input. | Allow changing capacity at runtime |
+| Ids and course codes match exactly: case-sensitive and not trimmed. | No normalization rules are given. Matching exactly avoids silent merges. | Normalize ids and codes |
+| Check order for **enroll:** invalid → offering not found → learner not found → already enrolled → already waitlisted → prerequisite → capacity. | Deterministic results. Idempotent replies come before the eligibility check. | Check eligibility first |
+| Check order for **drop:** invalid → offering not found → learner not found → enrolled → waitlisted → `NotEnrolled`. | Deterministic results that mirror enroll. | — |
+| There is no auth, so anyone can drop anyone, and `Dropped` shows other learners' ids. | Auth is out of scope. | — |
+
+## 3. Domain model & result types
+
+- **Learner** (immutable): `id` and `completedCourses`. Learners live in an in-memory store backed by a
+  `ConcurrentHashMap`. Tests can replace a learner's record to change their eligibility.
+- **Offering:** `id`, `capacity`, `prerequisites` (ordered), the `enrolled` set, and the `waitlist`
+  (a FIFO queue).
+- **OfferingSnapshot**`(offeringId, capacity, enrolled, waitlist)`: an immutable copy taken under the lock.
+
+Results are sealed interfaces implemented by records, so callers must handle every outcome:
+
+```
+EnrollResult: Enrolled | Waitlisted(position) | AlreadyEnrolled | AlreadyWaitlisted(position)
+              | PrerequisiteNotMet(missing) | InvalidRequest(reason) | NotFound(what)
+DropResult:   Dropped(Optional<String> promoted, List<String> skipped) | LeftWaitlist | NotEnrolled
+              | InvalidRequest(reason) | NotFound(what)
+```
+
+`missing` follows the offering's prerequisite order. `skipped` follows waitlist order.
+`NotFound.what` ∈ {`offering`, `learner`}.
+
+## 4. Invariants I1–I6
+
+**State invariants.** These hold for every observable snapshot. They are not required to hold in the
+middle of an operation.
+
+- **I1** enrolled ≤ capacity.
+- **I2** A learner appears at most once across enrolled ∪ waitlist.
+- **I3** If the waitlist is non-empty, then enrolled = capacity.
+
+**Transition invariants.** These are checked from the snapshot before an operation, its result, and the
+snapshot after it.
+
+- **I4** The waitlist keeps arrival order. Promotion takes the earliest eligible entry and seats at most
+  one learner per drop.
+- **I5** Every learner newly enrolled by an operation is eligible at that moment.
+- **I6** Rejected operations do not change state. Rejected means: `Already*`, `PrerequisiteNotMet`,
+  `InvalidRequest`, `NotFound`, `NotEnrolled`. A `Dropped` result with skipped learners and nobody
+  promoted *does* change state.
+
+Every test asserts these through `InvariantAssertions`. It has `assertStateInvariants(snapshot)` and
+`assertTransition(before, result, after, learnerStore)`.
+
+## 5. Enrollment & promotion rules
+
+**Enroll.** After the checks in §2:
+1. If a seat is free, the learner is enrolled (`Enrolled`).
+2. Otherwise the learner is appended to the waitlist (`Waitlisted(position)`).
+
+By I3, a free seat implies an empty waitlist, so a new learner can never jump the queue.
+
+**Drop by an enrolled learner.** The learner is removed and one seat is freed. Promotion then works
+through the waitlist from the head:
+- If the head is **eligible** at that moment, it is seated and promotion stops.
+- If the head is **ineligible**, it is removed, added to `skipped`, and the next entry is checked.
+- If the queue empties without finding an eligible learner, the seat stays free.
+
+The result is `Dropped(promoted, skipped)`. Ineligible learners behind the promoted one stay on the
+waitlist; they are only checked when they reach the head.
+
+**Drop by a waitlisted learner.** The learner leaves the waitlist and nobody is promoted (`LeftWaitlist`).
+The learners behind them each move up one position. By I3, no seat was free, so there is nothing to fill.
+
+**Drop by anyone else:** `NotEnrolled`.
+
+## 6. Concurrency & persistence
+
+- **One fair `ReentrantLock(true)` per offering.** It is held for the whole enroll, or the whole drop plus
+  promotion. Nothing is checked outside the lock and then acted on inside it.
+- **Arrival order** is the order in which requests acquire the lock, not the order the HTTP server
+  received them. A fair lock keeps the two orders close.
+- **Snapshots** are copied while the lock is held, so readers never see a half-finished operation.
+- **Eligibility reads** use immutable learner records in a `ConcurrentHashMap`. Each read sees one
+  complete record.
+- **Persistence:** in memory only. State is lost on restart.
+- **Production equivalent** (documented, not built): store the offering and waitlist as rows. Either
+  lock the offering row (`SELECT … FOR UPDATE`) for the whole transaction, or use optimistic versioning
+  (a version column, retrying on conflict). Give waitlist entries a sequence number so that FIFO order
+  doesn't depend on insert timing.
+
+## 7. API
+
+TBD. The API is built in a later stage.
+
+## 8. Tradeoffs
+
+- **Skip-and-remove vs. skip-and-retain.** Removing ineligible learners keeps the queue clean and
+  promotion fast. A learner who becomes eligible again must re-join at the back. Retaining them would be
+  fairer to that learner, but each promotion would re-check the same blocked entries over and over.
+- **Rejecting ineligible enrolls vs. waitlisting them.** Rejecting gives clear immediate feedback.
+  However, a learner who is about to finish a prerequisite cannot reserve a place in the queue.
+- **One coarse lock vs. finer-grained locking.** One lock per offering is simple and easy to show
+  correct. It serializes all operations on that offering, which is fine for one offering in a single
+  JVM. It would not scale across nodes; that needs the database-level equivalent described in §6.
+- **Fair vs. non-fair lock.** A fair lock gives predictable FIFO order but lower throughput. Here,
+  predictable order matters more.
+- **Sealed result types vs. exceptions.** Every outcome is a typed value that callers must handle. The
+  cost is more types and a mapping layer in the controller.
+- **`Optional` as a record field (`Dropped.promoted`).** It makes "nobody promoted" explicit, though
+  `Optional` is not usually used for fields. It needs explicit JSON mapping.
+- **In memory vs. persistent storage.** Keeping state in memory keeps the assessment bounded. Durability
+  and multi-instance deployment are deferred to the production equivalent in §6.
+- **Asymmetric idempotency.** A repeated enroll succeeds quietly, but a repeated drop returns 409. This
+  favours safe retries for enroll and surfaces client errors for drop.
