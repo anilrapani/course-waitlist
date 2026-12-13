@@ -81,7 +81,7 @@ command prints the JSON body followed by the HTTP status code. The full endpoint
 curl -s -w ' %{http_code}\n' http://localhost:8080/offerings/CS201
 ```
 ```
-<paste captured output>
+{"outcome":"OFFERING","offeringId":"CS201","capacity":2,"enrolled":[],"waitlist":[]} 200
 ```
 
 ```bash
@@ -92,7 +92,8 @@ curl -s -w ' %{http_code}\n' -X POST http://localhost:8080/offerings/CS201/enrol
   -H 'Content-Type: application/json' -d '{"learnerId":"L2"}'
 ```
 ```
-<paste captured output>
+{"outcome":"ENROLLED"} 201
+{"outcome":"ENROLLED"} 201
 ```
 
 ```bash
@@ -101,7 +102,7 @@ curl -s -w ' %{http_code}\n' -X POST http://localhost:8080/offerings/CS201/enrol
   -H 'Content-Type: application/json' -d '{"learnerId":"L3"}'
 ```
 ```
-<paste captured output>
+{"outcome":"WAITLISTED","position":1} 202
 ```
 
 ```bash
@@ -110,7 +111,7 @@ curl -s -w ' %{http_code}\n' -X POST http://localhost:8080/offerings/CS201/enrol
   -H 'Content-Type: application/json' -d '{"learnerId":"L5"}'
 ```
 ```
-<paste captured output>
+{"outcome":"PREREQUISITE_NOT_MET","missing":["CS101"]} 422
 ```
 
 ```bash
@@ -119,7 +120,7 @@ curl -s -w ' %{http_code}\n' -X POST http://localhost:8080/offerings/CS201/enrol
   -H 'Content-Type: application/json' -d '{"learnerId":"L1"}'
 ```
 ```
-<paste captured output>
+{"outcome":"ALREADY_ENROLLED"} 200
 ```
 
 ```bash
@@ -127,7 +128,7 @@ curl -s -w ' %{http_code}\n' -X POST http://localhost:8080/offerings/CS201/enrol
 curl -s -w ' %{http_code}\n' -X DELETE http://localhost:8080/offerings/CS201/enrollments/L1
 ```
 ```
-<paste captured output>
+{"outcome":"DROPPED","promoted":"L3","skipped":[]} 200
 ```
 
 ```bash
@@ -135,7 +136,7 @@ curl -s -w ' %{http_code}\n' -X DELETE http://localhost:8080/offerings/CS201/enr
 curl -s -w ' %{http_code}\n' -X DELETE http://localhost:8080/offerings/CS201/enrollments/L1
 ```
 ```
-<paste captured output>
+{"outcome":"NOT_ENROLLED"} 409
 ```
 
 ```bash
@@ -143,7 +144,7 @@ curl -s -w ' %{http_code}\n' -X DELETE http://localhost:8080/offerings/CS201/enr
 curl -s -w ' %{http_code}\n' http://localhost:8080/offerings/CS201
 ```
 ```
-<paste captured output>
+{"outcome":"OFFERING","offeringId":"CS201","capacity":2,"enrolled":["L2","L3"],"waitlist":[]} 200
 ```
 
 ## Documentation
